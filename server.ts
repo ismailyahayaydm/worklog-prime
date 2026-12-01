@@ -97,7 +97,9 @@ interface AuthedRequest extends Request {
 // ============================================================================
 // Security & Store Helpers
 // ============================================================================
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'worklog-prime-data')
+  : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -477,7 +479,7 @@ function sanitizeUser(user: UserRecord) {
 // ============================================================================
 app.get('/api/auth/config', (_req, res) => {
   res.json({
-    googleClientId: process.env.GOOGLE_CLIENT_ID || null,
+    googleClientId: process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID || null,
     smtpConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
   });
 });
@@ -575,45 +577,86 @@ app.post('/api/auth/demo', (req, res) => {
 
 app.post('/api/auth/google', async (req, res) => {
   const credential = String(req.body?.credential || '');
+  const accessToken = String(req.body?.accessToken || '');
   const rememberMe = Boolean(req.body?.rememberMe ?? true);
-  const configuredClientId = process.env.GOOGLE_CLIENT_ID;
+  const configuredClientId =
+    process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID;
 
   if (!configuredClientId) {
     return res.status(501).json({
-      error: 'Google Sign-In requires GOOGLE_CLIENT_ID in .env. Please use Demo Login or Email Login.',
+      error:
+        'Google Sign-In is not configured on the server yet. Add GOOGLE_CLIENT_ID in Vercel / .env, or use Try Demo or Email login.',
     });
   }
-  if (!credential) {
-    return res.status(400).json({ error: 'Missing Google credential token.' });
+  if (!credential && !accessToken) {
+    return res.status(400).json({ error: 'Missing Google sign-in token.' });
   }
 
   try {
-    const verifyRes = await fetch(
-      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
-    );
-    if (!verifyRes.ok) {
-      return res.status(401).json({ error: 'Failed to verify Google ID token.' });
-    }
-    const payload = (await verifyRes.json()) as {
-      aud?: string;
-      email?: string;
-      email_verified?: string;
-      name?: string;
-      sub?: string;
-    };
-    if (payload.aud !== configuredClientId || payload.email_verified !== 'true' || !payload.email) {
-      return res.status(401).json({ error: 'Google token audience or email verification failed.' });
+    let email = '';
+    let name = '';
+    let sub = '';
+
+    if (accessToken) {
+      const tokenInfoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+      );
+      if (!tokenInfoRes.ok) {
+        return res.status(401).json({ error: 'Failed to verify Google access token.' });
+      }
+      const tokenInfo = (await tokenInfoRes.json()) as { aud?: string; azp?: string };
+      if (tokenInfo.aud !== configuredClientId && tokenInfo.azp !== configuredClientId) {
+        return res.status(401).json({ error: 'Google token client mismatch.' });
+      }
+
+      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!userInfoRes.ok) {
+        return res.status(401).json({ error: 'Failed to load Google profile.' });
+      }
+      const profile = (await userInfoRes.json()) as {
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+        sub?: string;
+      };
+      if (!profile.email || profile.email_verified === false) {
+        return res.status(401).json({ error: 'Verified Google email is required.' });
+      }
+      email = profile.email.toLowerCase();
+      name = profile.name || email.split('@')[0];
+      sub = profile.sub || '';
+    } else {
+      const verifyRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+      );
+      if (!verifyRes.ok) {
+        return res.status(401).json({ error: 'Failed to verify Google ID token.' });
+      }
+      const payload = (await verifyRes.json()) as {
+        aud?: string;
+        email?: string;
+        email_verified?: string;
+        name?: string;
+        sub?: string;
+      };
+      if (payload.aud !== configuredClientId || payload.email_verified !== 'true' || !payload.email) {
+        return res.status(401).json({ error: 'Google token audience or email verification failed.' });
+      }
+      email = payload.email.toLowerCase();
+      name = payload.name || email.split('@')[0];
+      sub = payload.sub || '';
     }
 
-    const email = payload.email.toLowerCase();
     let user = store.users.find((u) => u.email === email);
     if (!user) {
       user = {
         id: `usr_${crypto.randomBytes(8).toString('hex')}`,
         email,
-        name: payload.name || email.split('@')[0],
+        name,
         passwordHash: hashPassword(crypto.randomBytes(24).toString('hex')),
-        googleSub: payload.sub,
+        googleSub: sub,
         createdAt: new Date().toISOString(),
       };
       store.users.push(user);
@@ -1238,4 +1281,9 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export { app };
+export default app;

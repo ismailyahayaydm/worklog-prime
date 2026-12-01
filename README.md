@@ -86,10 +86,20 @@ Open `.env` in the root folder and configure the variables below (never commit `
    *(If SMTP variables are left empty in development, WorkLog Prime automatically creates an Ethereal test email account and shows a preview link to inspect the sent email.)*
 
 4. **Google Sign-In (Optional)**:
-   - Create an OAuth 2.0 Web Client ID in Google Cloud Console and set:
+   - Create an **OAuth 2.0 Web Client ID** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials).
+   - Under **Authorized JavaScript origins**, add `http://localhost:3000` and your deployed URL (e.g., `https://worklog-prime.vercel.app`).
+   - Set in `.env` (or Vercel **Project Settings → Environment Variables**):
      ```env
      GOOGLE_CLIENT_ID="your-google-client-id.apps.googleusercontent.com"
      ```
+
+### Deploying to Vercel
+
+WorkLog Prime includes `vercel.json` and `api/index.ts` so all `/api/*` routes run automatically as a Vercel Serverless Function alongside the Vite frontend:
+
+1. Push the full project (including `vercel.json` and `api/index.ts`) to your GitHub repository.
+2. Add any desired environment variables (`SESSION_SECRET`, `GEMINI_API_KEY`, `GOOGLE_CLIENT_ID`, SMTP variables) in Vercel **Project Settings → Environment Variables**.
+3. Redeploy on Vercel.
 
 ---
 

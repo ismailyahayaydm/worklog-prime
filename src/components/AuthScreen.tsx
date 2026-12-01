@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import type { User } from '../types';
+import { smartApiRequest } from '../utils/apiClient';
 
 interface AuthScreenProps {
   onAuthSuccess: (user: User, token: string) => void;
@@ -34,6 +35,13 @@ declare global {
             callback: (resp: { credential?: string }) => void;
           }) => void;
           prompt: () => void;
+        };
+        oauth2?: {
+          initTokenClient: (cfg: {
+            client_id: string;
+            scope: string;
+            callback: (resp: { access_token?: string; error?: string }) => void;
+          }) => { requestAccessToken: () => void };
         };
       };
     };
@@ -70,8 +78,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }, [initialResetToken]);
 
   useEffect(() => {
-    fetch('/api/auth/config')
-      .then((r) => r.json())
+    smartApiRequest<{ googleClientId?: string | null }>('/api/auth/config')
       .then((data) => {
         if (data?.googleClientId) {
           setGoogleClientId(data.googleClientId);
@@ -85,13 +92,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setInfoMessage('');
     setDemoLoading(true);
     try {
-      const res = await fetch('/api/auth/demo', {
+      const data = await smartApiRequest<{ user: User; token: string }>('/api/auth/demo', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rememberMe }),
+        body: { rememberMe },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Demo login failed.');
       onAuthSuccess(data.user, data.token);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start demo.');
@@ -110,37 +114,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     try {
       if (mode === 'login' || mode === 'signup') {
         const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/signup';
-        const res = await fetch(endpoint, {
+        const data = await smartApiRequest<{ user: User; token: string }>(endpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password, rememberMe }),
+          body: { email, password, rememberMe },
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Authentication failed.');
         onAuthSuccess(data.user, data.token);
       } else if (mode === 'forgot') {
-        const res = await fetch('/api/auth/forgot-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not send reset email.');
+        const data = await smartApiRequest<{ message?: string; previewUrl?: string }>(
+          '/api/auth/forgot-password',
+          {
+            method: 'POST',
+            body: { email },
+          }
+        );
         setInfoMessage(data.message || 'Password reset email sent.');
         if (data.previewUrl) {
           setEmailPreviewUrl(data.previewUrl);
         }
       } else if (mode === 'reset') {
-        const res = await fetch('/api/auth/reset-password', {
+        const data = await smartApiRequest<{ message?: string }>('/api/auth/reset-password', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+          body: {
             token: initialResetToken || '',
             newPassword,
-          }),
+          },
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Password reset failed.');
         setInfoMessage(data.message || 'Password updated. Sign in with your new password.');
         setMode('login');
         onClearResetToken?.();
@@ -155,31 +153,57 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleGoogleContinue = () => {
     setError('');
     setInfoMessage('');
-    if (!googleClientId) {
+    const effectiveClientId =
+      googleClientId || (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || null;
+    if (!effectiveClientId) {
       setInfoMessage(
-        'Google Sign-In is ready once GOOGLE_CLIENT_ID is added to .env (see README). Use "Try Demo - No Signup" or Email login right below.'
+        'Google Sign-In requires GOOGLE_CLIENT_ID in your .env or Vercel Environment Variables. Use "Try Demo - No Signup" or Create Account with Email & Password right above.'
       );
       return;
     }
 
     const triggerPrompt = () => {
+      if (window.google?.accounts?.oauth2) {
+        const client = window.google.accounts.oauth2.initTokenClient({
+          client_id: effectiveClientId,
+          scope: 'openid email profile',
+          callback: async (resp) => {
+            if (resp.error || !resp.access_token) {
+              setError(resp.error ? `Google sign-in canceled (${resp.error}).` : 'Google sign-in failed.');
+              return;
+            }
+            setLoading(true);
+            try {
+              const data = await smartApiRequest<{ user: User; token: string }>('/api/auth/google', {
+                method: 'POST',
+                body: { accessToken: resp.access_token, rememberMe },
+              });
+              onAuthSuccess(data.user, data.token);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+            } finally {
+              setLoading(false);
+            }
+          },
+        });
+        client.requestAccessToken();
+        return;
+      }
+
       if (!window.google?.accounts?.id) {
         setError('Google Sign-In script could not load. Please check your internet connection.');
         return;
       }
       window.google.accounts.id.initialize({
-        client_id: googleClientId,
+        client_id: effectiveClientId,
         callback: async (resp) => {
           if (!resp.credential) return;
           setLoading(true);
           try {
-            const res = await fetch('/api/auth/google', {
+            const data = await smartApiRequest<{ user: User; token: string }>('/api/auth/google', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ credential: resp.credential, rememberMe }),
+              body: { credential: resp.credential, rememberMe },
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Google sign-in failed.');
             onAuthSuccess(data.user, data.token);
           } catch (err) {
             setError(err instanceof Error ? err.message : 'Google sign-in failed.');
@@ -191,7 +215,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       window.google.accounts.id.prompt();
     };
 
-    if (!window.google?.accounts?.id) {
+    if (!window.google?.accounts) {
       const script = document.createElement('script');
       script.src = 'https://accounts.google.com/gsi/client';
       script.async = true;

@@ -12,6 +12,7 @@ import { BrandLogo } from './BrandLogo';
 import type { Invoice } from '../types';
 import { formatMoney } from '../types';
 import { downloadInvoicePDF } from '../utils/exports';
+import { smartApiRequest } from '../utils/apiClient';
 
 interface PublicInvoiceData {
   invoiceNumber: string;
@@ -62,9 +63,9 @@ export const ClientApprovalPortal: React.FC<ClientApprovalPortalProps> = ({
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/public/approval/${encodeURIComponent(token)}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Approval link not found.');
+      const data = await smartApiRequest<{ invoice: PublicInvoiceData }>(
+        `/api/public/approval/${encodeURIComponent(token)}`
+      );
       setInvoice(data.invoice);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load approval request.');
@@ -81,13 +82,10 @@ export const ClientApprovalPortal: React.FC<ClientApprovalPortalProps> = ({
     setSubmitting(true);
     setError('');
     try {
-      const res = await fetch(`/api/public/approval/${encodeURIComponent(token)}/approve`, {
+      await smartApiRequest(`/api/public/approval/${encodeURIComponent(token)}/approve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note }),
+        body: { note },
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Approval failed.');
       setActionMsg('Timesheet and invoice approved! Thank you.');
       await fetchInvoice();
     } catch (err) {
@@ -105,16 +103,13 @@ export const ClientApprovalPortal: React.FC<ClientApprovalPortalProps> = ({
     setSubmitting(true);
     setError('');
     try {
-      const res = await fetch(
+      await smartApiRequest(
         `/api/public/approval/${encodeURIComponent(token)}/request-changes`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ note }),
+          body: { note },
         }
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not submit feedback.');
       setActionMsg('Change request sent back to the freelancer.');
       await fetchInvoice();
     } catch (err) {

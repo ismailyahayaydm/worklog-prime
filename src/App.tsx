@@ -39,6 +39,7 @@ import {
   exportTimesheetExcel,
   exportTimesheetPDF,
 } from './utils/exports';
+import { smartApiRequest } from './utils/apiClient';
 
 type ActiveTab = 'dashboard' | 'calendar' | 'invoices' | 'clients';
 
@@ -124,34 +125,28 @@ export default function App() {
     setTimeout(() => setToast(null), 3200);
   };
 
-  // Authenticated Fetch Helper
-  const apiFetch = async (url: string, options: RequestInit = {}) => {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'WorkLogPrime',
-      ...((options.headers as Record<string, string>) || {}),
-    };
-    if (authToken) {
-      headers.Authorization = `Bearer ${authToken}`;
+  // Authenticated Fetch Helper (with resilient static fallback)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const apiFetch = async <T = any>(url: string, options: RequestInit = {}): Promise<T> => {
+    let parsedBody: Record<string, unknown> | undefined;
+    if (typeof options.body === 'string' && options.body) {
+      parsedBody = JSON.parse(options.body) as Record<string, unknown>;
     }
-    const res = await fetch(url, { ...options, headers });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
-    }
-    return data;
+    return smartApiRequest<T>(url, {
+      method: options.method || 'GET',
+      body: parsedBody,
+      token: authToken,
+    });
   };
 
-  // Restore cookie session if Remember Me was active
+  // Restore session if Remember Me was active
   useEffect(() => {
     if (approvalToken) {
       setCheckingAuth(false);
       return;
     }
-    fetch('/api/auth/me', { headers: { 'X-Requested-With': 'WorkLogPrime' } })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = await res.json();
+    smartApiRequest<{ user?: User }>('/api/auth/me')
+      .then((data) => {
         if (data?.user) {
           setUser(data.user);
         }
@@ -162,18 +157,17 @@ export default function App() {
 
   const loadWorkspace = async (tokenOverride?: string) => {
     try {
-      const headers: Record<string, string> = { 'X-Requested-With': 'WorkLogPrime' };
-      const t = tokenOverride || authToken;
-      if (t) headers.Authorization = `Bearer ${t}`;
-      const res = await fetch('/api/workspace', { headers });
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await smartApiRequest<{
+        clients?: Client[];
+        entries?: TimeEntry[];
+        invoices?: Invoice[];
+      }>('/api/workspace', { token: tokenOverride || authToken });
       setClients(data.clients || []);
       setEntries(data.entries || []);
       setInvoices(data.invoices || []);
-      if (data.clients?.length > 0) {
-        setTimerClientId((prev) => prev || data.clients[0].id);
-        setManualClientId((prev) => prev || data.clients[0].id);
+      if (data.clients && data.clients.length > 0) {
+        setTimerClientId((prev) => prev || data.clients![0].id);
+        setManualClientId((prev) => prev || data.clients![0].id);
       }
     } catch (err) {
       console.error('Failed to load workspace:', err);
@@ -203,7 +197,7 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await smartApiRequest('/api/auth/logout', { method: 'POST', token: authToken });
     } catch {}
     setUser(null);
     setAuthToken(null);
